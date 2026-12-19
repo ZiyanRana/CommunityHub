@@ -1,14 +1,11 @@
 import nodemailer from 'nodemailer';
-import { GOOGLE_EMAIL, CLIENT_ID, CLIENT_SECRET, GOOGLE_REFRESH_TOKEN } from '../config/env.js';
+import { GOOGLE_EMAIL, GOOGLE_APP_PASSWORD } from '../config/env.js';
 
 const transporter = nodemailer.createTransport({
     service: 'gmail',
     auth: {
-        type: 'OAuth2',
         user: GOOGLE_EMAIL,
-        clientId: CLIENT_ID,
-        clientSecret: CLIENT_SECRET,
-        refreshToken: GOOGLE_REFRESH_TOKEN
+        pass: GOOGLE_APP_PASSWORD
     }
 });
 
