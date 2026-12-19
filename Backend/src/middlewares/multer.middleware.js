@@ -10,3 +10,4 @@ const upload = multer({
 });
 
 export const fileUpload = upload.single('post');
+export const profilePhotoUpload = upload.single('profilePhoto');
