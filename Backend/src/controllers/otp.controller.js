@@ -50,8 +50,7 @@ export const getOtp = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: 'OTP sent successfully!',
-            otp: otpHash
+            message: 'OTP sent successfully!'
         });
     } catch (error) {
         console.error('Error sending otp:', error);

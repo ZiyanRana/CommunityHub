@@ -148,7 +148,7 @@ export const searchPostsByLocation = async (req, res) => {
         });
     }
 
-    const safeQuery = query.ToLowerCase.replace(/[<>&]/g, '');
+    const safeQuery = query.toLowerCase().replace(/[<>&]/g, '');
     const locationFilter = { location: safeQuery };
 
     try {
@@ -215,8 +215,10 @@ export const searchAccounts = async (req, res) => {
     try {
         const [users, totalUsers] = await Promise.all([
             userModel
-                .find({ $text: { $search: query }, score: { $meta: 'textScore' } })
-                .select('username profilePhoto followersCount')
+                .find(
+                    { $text: { $search: query } },
+                    { score: { $meta: 'textScore' }, username: 1, profilePhoto: 1, followersCount: 1 }
+                )
                 .sort({ score: { $meta: 'textScore' }, createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
