@@ -23,7 +23,21 @@ export const getAccount = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Account not found!' });
         }
 
-        return res.status(200).json({ success: true, message: 'Account fetched successfully', account });
+        let followStatus = 'none';
+
+        if (req.user._id.toString() !== id) {
+            const follow = await followModel.findOne({ follower: req.user._id, following: id }).select('status');
+
+            if (follow) {
+                followStatus = follow.status;
+            }
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Account fetched successfully',
+            account: { ...account.toObject(), followStatus }
+        });
     } catch (error) {
         console.error('Error fetching account:', error);
         return res.status(500).json({ success: false, message: 'Error fetching account, please try again!' });
@@ -31,14 +45,20 @@ export const getAccount = async (req, res) => {
 }
 
 export const updateAccount = async (req, res) => {
-    const { user, mail, newBio } = req.body;
+    const { name, mail, bio } = req.body;
     const profilePhoto = req.file;
 
-    const newUsername = user.trim() || '';
-    const newEmail = mail.trim() || '';
+    const newUsername = name?.trim() || '';
+    const newEmail = mail?.trim() || '';
+    const newBio = bio?.trim();
+    const isBioChanged = newBio !== undefined && newBio !== req.user.bio;
 
-    if (!newUsername && !newEmail && !newBio && !profilePhoto) {
+    if (!newUsername && !newEmail && !isBioChanged && !profilePhoto) {
         return res.status(400).json({ success: false, message: 'No fields to update!' });
+    }
+
+    if (isBioChanged && newBio.length > 150) {
+        return res.status(400).json({ success: false, message: 'Bio cannot exceed 150 characters!' });
     }
 
     if (newUsername !== '') {
@@ -48,13 +68,13 @@ export const updateAccount = async (req, res) => {
         if (newUsername === req.user.username) {
             return res.status(400).json({ success: false, message: 'Username is the same as before!' });
         }
-        
+
         const existingUser = await userModel.findOne({ username: newUsername });
         if (existingUser) {
             return res.status(400).json({ success: false, message: 'Username is already taken!' });
-        }   
+        }
     }
-         
+
     if (newEmail !== '') {
         if (!newEmail.match(/\S+@\S+\.\S+/)) {
             return res.status(400).json({ success: false, message: 'Invalid email address entered!' });
@@ -62,35 +82,47 @@ export const updateAccount = async (req, res) => {
         if (newEmail === req.user.email) {
             return res.status(400).json({ success: false, message: 'Email is the same as before!' });
         }
-        
+
         const existingUser = await userModel.findOne({ email: newEmail });
         if (existingUser) {
             return res.status(400).json({ success: false, message: 'An account on this email already exists!' });
         }
     }
 
-    let profilePhotoUrl = '';
+    if (profilePhoto && !profilePhoto.mimetype.startsWith('image/')) {
+        return res.status(400).json({ success: false, message: 'Invalid profile photo, must be an image!' });
+    }
 
     try {
+        let newPhoto = null;
+
         if (profilePhoto) {
-            if (!profilePhoto.mimetype.startsWith('image/')) {
-                return res.status(400).json({ success: false, message: 'Invalid profile photo, must be an image!' });
-            }
-            profilePhotoUrl = await getImageUrl(profilePhoto);
+            newPhoto = await uploadImage(profilePhoto, 'profiles');
         }
 
-        const updatedAccount = await userModel.findOneAndUpdate(
-            { _id: req.user._id },
-            {
-                $set: {
-                    username: newUsername ? newUsername : req.user.username,
-                    email: newEmail ? newEmail : req.user.email,
-                    bio: newBio ? newBio : req.user.bio,
-                    profilePhoto: profilePhotoUrl ? profilePhotoUrl : req.user.profilePhoto
-                }
-            },
-            { new: true }
-        );
+        const updatedAccount = await userModel
+            .findOneAndUpdate(
+                { _id: req.user._id },
+                {
+                    $set: {
+                        username: newUsername ? newUsername : req.user.username,
+                        email: newEmail ? newEmail : req.user.email,
+                        bio: isBioChanged ? newBio : req.user.bio,
+                        profilePhoto: newPhoto ? newPhoto.url : req.user.profilePhoto,
+                        profilePhotoId: newPhoto ? newPhoto.fileId : req.user.profilePhotoId
+                    }
+                },
+                { new: true }
+            )
+            .select('-password');
+
+        if (newPhoto && req.user.profilePhotoId) {
+            try {
+                await deleteFile(req.user.profilePhotoId);
+            } catch (fileError) {
+                console.error('Failed to delete old profile photo:', fileError);
+            }
+        }
 
         return res.status(200).json({
             success: true,
@@ -130,14 +162,20 @@ export const deleteAccount = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Account not found!' });
         }
 
-        await postModel.deleteMany({ user: account._id });
+        await postModel.deleteMany({ creator: account._id });
         await likeModel.deleteMany({ user: account._id });
         await commentModel.deleteMany({ user: account._id });
         await sessionModel.deleteMany({ user: account._id });
         await followModel.deleteMany({ follower: account._id });
         await followModel.deleteMany({ following: account._id });
 
-        await deleteFile(account.profilePhoto);
+        if (account.profilePhoto) {
+            try {
+                await deleteFile(account.profilePhoto);
+            } catch (fileError) {
+                console.error('Failed to delete profile photo:', fileError);
+            }
+        }
 
         await userModel.deleteOne({ _id: account._id });
         return res.status(200).json({ success: true, message: 'Account deleted successfully!' });
