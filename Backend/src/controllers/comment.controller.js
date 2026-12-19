@@ -39,7 +39,7 @@ export const commentOnPost = async (req, res) => {
 }
 
 export const editComment = async (req, res) => {
-    const { commentId } = req.params.commentId;
+    const { commentId } = req.params;
     const { comment } = req.body;
 
     if (!commentId) {
@@ -73,8 +73,7 @@ export const editComment = async (req, res) => {
 }
 
 export const deleteComment = async(req, res) => {
-    const { commentId } = req.params.commentId;
-    const { postId } = req.params.id;
+    const { id: postId, commentId } = req.params;
 
     if (!commentId) {
         return res.status(400).json({ success: false, message: 'Could not find comment id, please try again!' });
@@ -95,7 +94,7 @@ export const deleteComment = async(req, res) => {
 
         await commentModel.findByIdAndDelete(commentId);
 
-        await postModel.findByIdAndUpdate( postId, { $dec: { commentCount: 1 } }, { new: true });
+        await postModel.findByIdAndUpdate( postId, { $inc: { commentCount: -1 } }, { new: true });
 
         return res.status(200).json({ success: true, message: 'Comment deleted successfully' });
     }
@@ -123,7 +122,7 @@ export const getPostComments = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Post not found!' });
         }
 
-        const [comments, totalComments] = await Promise.all([commentModel.find({ post: id }).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(), commentModel.countDocuments({ post: id })]);
+        const [comments, totalComments] = await Promise.all([commentModel.find({ post: id }).populate('user', 'username profilePhoto').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(), commentModel.countDocuments({ post: id })]);
 
         if (totalComments === 0) {
             return res.status(200).json({ 

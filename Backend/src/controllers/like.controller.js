@@ -47,7 +47,7 @@ export const unlikePost = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Cannot unlike as post was not liked by the user!' });
         }
 
-        await postModel.findByIdAndUpdate(id, { $dec: { likeCount: 1 } }, { new: true });
+        await postModel.findByIdAndUpdate(id, { $inc: { likeCount: -1 } }, { new: true });
 
         return res.status(200).json({ success: true, message: 'Post unliked successfully', post: unlikedPost });
     }
