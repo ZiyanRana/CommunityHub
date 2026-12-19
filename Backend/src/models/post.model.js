@@ -41,6 +41,7 @@ const postSchema = new mongoose.Schema({
     },
     location: {
         type: String,
+        lowercase: [true, 'Location must be in lowercase!'],
         default: ""
     }
 }, {

@@ -7,7 +7,7 @@ const likeSchema = new mongoose.Schema({
         required: [true, 'User reference is required!']
     },
     post: {
-        type: `${mongoose.Schema.Types.ObjectId}`,
+        type: mongoose.Schema.Types.ObjectId,
         ref: 'Post',
         required: [true, 'Post reference is required!']
     }
