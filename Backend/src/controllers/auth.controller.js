@@ -5,7 +5,14 @@ import { generateOTP, sendOtpEmail } from '../utils/otp.utils.js';
 import { getImageUrl } from '../services/imageKit.service.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { JWT_SECRET, REFRESH_TOKEN_EXPIRES_IN, ACCESS_TOKEN_EXPIRES_IN, COOKIE_EXPIRES_IN_DAYS, NODE_ENV, OTP_EXPIRES_IN_MINUTES } from '../config/env.js';
+import {
+    JWT_SECRET,
+    REFRESH_TOKEN_EXPIRES_IN,
+    ACCESS_TOKEN_EXPIRES_IN,
+    COOKIE_EXPIRES_IN_DAYS,
+    NODE_ENV,
+    OTP_EXPIRES_IN_MINUTES
+} from '../config/env.js';
 import jwt from 'jsonwebtoken';
 
 export const register = async (req, res) => {
@@ -29,7 +36,9 @@ export const register = async (req, res) => {
         const existingUser = await userModel.findOne({ $or: [{ username }, { email }] });
 
         if (existingUser) {
-            return res.status(400).json({ success: false, message: 'Username or email already exists, login instead!' });
+            return res
+                .status(400)
+                .json({ success: false, message: 'Username or email already exists, login instead!' });
         }
 
         const hashedPassword = await bcrypt.hash(password, 10);
@@ -38,8 +47,8 @@ export const register = async (req, res) => {
             email,
             password: hashedPassword,
             profilePhoto: profilePhotoUrl,
-            bio: bio? bio : '',
-            isPrivate: isPrivate? true : false
+            bio: bio ? bio : '',
+            isPrivate: isPrivate ? true : false
         });
 
         const otp = generateOTP();
@@ -49,7 +58,9 @@ export const register = async (req, res) => {
         } catch (error) {
             await userModel.deleteOne({ _id: newUser._id });
             console.error('Error sending OTP email:', error);
-            return res.status(500).json({ success: false, message: 'An error occurred while sending the OTP email, please try again!' });
+            return res
+                .status(500)
+                .json({ success: false, message: 'An error occurred while sending the OTP email, please try again!' });
         }
 
         const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
@@ -62,13 +73,17 @@ export const register = async (req, res) => {
             expiresAt: new Date(Date.now() + Number(OTP_EXPIRES_IN_MINUTES) * 60 * 1000)
         });
 
-        return res.status(201).json({ success: true, message: 'User added and OTP is sent successfully, use it to verify your account!' });
-    }
-    catch (error) {
+        return res.status(201).json({
+            success: true,
+            message: 'User added and OTP is sent successfully, use it to verify your account!'
+        });
+    } catch (error) {
         console.error('Error registering user:', error);
-        return res.status(500).json({ success: false, message: 'An error occurred while registering the user, please try again!' });
+        return res
+            .status(500)
+            .json({ success: false, message: 'An error occurred while registering the user, please try again!' });
     }
-}
+};
 
 export const login = async (req, res) => {
     const { username, email, password } = req.body;
@@ -91,7 +106,9 @@ export const login = async (req, res) => {
         }
 
         if (!user.verified) {
-            return res.status(400).json({ success: false, message: 'Account not verified, please verify your account first!' });
+            return res
+                .status(400)
+                .json({ success: false, message: 'Account not verified, please verify your account first!' });
         }
         if (!user.active) {
             user.active = true;
@@ -99,7 +116,7 @@ export const login = async (req, res) => {
         }
 
         const refreshToken = jwt.sign({ userId: user._id }, JWT_SECRET, { expiresIn: REFRESH_TOKEN_EXPIRES_IN });
-        const refreshTokenHash = await crypto.CreateHash('sha256').update(refreshToken).digest('hex');
+        const refreshTokenHash = await crypto.createHash('sha256').update(refreshToken).digest('hex');
 
         const session = await sessionModel.create({
             user: user._id,
@@ -108,7 +125,9 @@ export const login = async (req, res) => {
             userAgent: req.headers['user-agent'] || 'Unknown'
         });
 
-        const accessToken = jwt.sign({ userId: user._id, sessionId: session._id }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRES_IN });
+        const accessToken = jwt.sign({ userId: user._id, sessionId: session._id }, JWT_SECRET, {
+            expiresIn: ACCESS_TOKEN_EXPIRES_IN
+        });
 
         const cookieMaxAge = Number(COOKIE_EXPIRES_IN_DAYS) * 24 * 60 * 60 * 1000;
 
@@ -124,20 +143,29 @@ export const login = async (req, res) => {
             success: true,
             message: 'User logged in successfully!',
             user: {
+                id: user._id,
                 username: user.username,
-                email: user.email
+                email: user.email,
+                profilePhoto: user.profilePhoto,
+                bio: user.bio,
+                isPrivate: user.isPrivate
             },
             token: accessToken
         });
-    }
-    catch (error) {
+    } catch (error) {
         console.error('Error logging in user:', error);
-        return res.status(500).json({ success: false, message: 'An error occurred while logging the user in, please try again!' });
+        return res
+            .status(500)
+            .json({ success: false, message: 'An error occurred while logging the user in, please try again!' });
     }
-}
+};
 
 export const logout = async (req, res) => {
-    const refreshToken = req.refreshToken;
+    const refreshToken = req.cookies?.refreshToken;
+
+    if (!refreshToken) {
+        return res.status(401).json({ success: false, message: 'No refresh token provided!' });
+    }
 
     try {
         const refreshTokenHash = await crypto.createHash('sha256').update(refreshToken).digest('hex');
@@ -147,7 +175,7 @@ export const logout = async (req, res) => {
         if (!session) {
             return res.status(400).json({ success: false, message: 'User is not currently signed in their account!' });
         }
-        
+
         session.revoked = true;
         await session.save();
 
@@ -159,29 +187,25 @@ export const logout = async (req, res) => {
         });
 
         return res.status(200).json({ success: true, message: 'User logged out successfully!' });
-    }
-    catch (error) {
+    } catch (error) {
         console.error('Error logging out user:', error);
         return res.status(400).json({ success: false, message: 'Invalid token provided!' });
     }
-}
+};
 
 export const logoutAll = async (req, res) => {
     const user = req.user;
-    
+
     try {
-        const sessions = await sessionModel.find(
-            { user: user._id, revoked: false }
-        );
+        const sessions = await sessionModel.find({ user: user._id, revoked: false });
 
         if (sessions.length === 0) {
-            return res.status(400).json({ success: false, message: 'No user with the provided token is currently signed in!' });
+            return res
+                .status(400)
+                .json({ success: false, message: 'No user with the provided token is currently signed in!' });
         }
 
-        await sessionModel.updateMany(
-            { user: user._id, revoked: false },
-            { revoked: true }
-        );
+        await sessionModel.updateMany({ user: user._id, revoked: false }, { revoked: true });
 
         res.clearCookie('refreshToken', {
             httpOnly: true,
@@ -191,12 +215,11 @@ export const logoutAll = async (req, res) => {
         });
 
         return res.status(200).json({ success: true, message: 'All user instances logged out successfully!' });
-    }
-    catch (error) {
+    } catch (error) {
         console.error('Error verifying token:', error);
         return res.status(400).json({ success: false, message: 'Invalid token provided!' });
     }
-}
+};
 
 export const forgotPassword = async (req, res) => {
     const { email } = req.body;
@@ -220,10 +243,11 @@ export const forgotPassword = async (req, res) => {
 
         try {
             await sendOtpEmail(email, otp);
-        }
-        catch (error) {
+        } catch (error) {
             console.error('Error sending email:', error);
-            return res.status(500).json({ success: false, message: 'An error occurred while sending the OTP email, please try again!' });
+            return res
+                .status(500)
+                .json({ success: false, message: 'An error occurred while sending the OTP email, please try again!' });
         }
 
         const otpHash = await crypto.createHash('sha256').update(otp).digest('hex');
@@ -241,13 +265,15 @@ export const forgotPassword = async (req, res) => {
         console.error('Error in forgot password:', error);
         return res.status(500).json({ success: false, message: 'An error occurred, please try again!' });
     }
-}
+};
 
 export const resetPassword = async (req, res) => {
     const { email, otp, newPassword } = req.body;
 
     if (!email || !otp || !newPassword) {
-        return res.status(400).json({ success: false, message: 'User email, OTP and new password are required to reset the password!' });
+        return res
+            .status(400)
+            .json({ success: false, message: 'User email, OTP and new password are required to reset the password!' });
     }
 
     try {
@@ -268,27 +294,30 @@ export const resetPassword = async (req, res) => {
         });
 
         if (!isOtpFound) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Cannot proceed, invalid OTP provided!' });
+            return res.status(400).json({ success: false, message: 'Cannot proceed, invalid OTP provided!' });
         }
 
         await otpModel.deleteMany({ email, purpose: 'reset' });
 
         const newPasswordHash = await bcrypt.hash(newPassword, 10);
         if (newPasswordHash === user.password) {
-            return res.status(400).json({ success: false, message: 'New password cannot be the same as the old password!' });
+            return res
+                .status(400)
+                .json({ success: false, message: 'New password cannot be the same as the old password!' });
         }
 
         user.password = newPasswordHash;
         await user.save();
 
-        await sessionModel.updateMany({
-            user: user._id,
-            revoked: false
-        }, {
-            revoked: true
-        });
+        await sessionModel.updateMany(
+            {
+                user: user._id,
+                revoked: false
+            },
+            {
+                revoked: true
+            }
+        );
 
         res.clearCookie('refreshToken', {
             httpOnly: true,
@@ -297,23 +326,30 @@ export const resetPassword = async (req, res) => {
             path: '/'
         });
 
-        return res.status(200).json({ success: true, message: 'Password reset successfully, login with the new password!' });
-    }
-    catch (error) {
+        return res
+            .status(200)
+            .json({ success: true, message: 'Password reset successfully, login with the new password!' });
+    } catch (error) {
         console.error('Error in reset password:', error);
         return res.status(500).json({ success: false, message: 'An error occurred, please try again!' });
     }
-}
+};
 
 export const refreshTokens = async (req, res) => {
-    const refreshToken = req.refreshToken;
+    const refreshToken = req.cookies?.refreshToken;
+
+    if (!refreshToken) {
+        return res.status(401).json({ success: false, message: 'No refresh token provided!' });
+    }
 
     try {
         const refreshTokenHash = await crypto.createHash('sha256').update(refreshToken).digest('hex');
-        const session = await sessionModel.findOne({ refreshToken: refreshTokenHash, revoke: false });
+        const session = await sessionModel.findOne({ refreshToken: refreshTokenHash, revoked: false });
 
         if (!session) {
-            return res.status(401).json({ success: false, message: 'Cannot proceed, user is not currently logged in!' });
+            return res
+                .status(401)
+                .json({ success: false, message: 'Cannot proceed, user is not currently logged in!' });
         }
 
         const newRefreshToken = jwt.sign({ userId: session.user }, JWT_SECRET, { expiresIn: REFRESH_TOKEN_EXPIRES_IN });
@@ -322,7 +358,9 @@ export const refreshTokens = async (req, res) => {
         session.refreshToken = newRefreshTokenHash;
         await session.save();
 
-        const accessToken = jwt.sign({ userId: session.user, sessionId: session._id }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRES_IN });
+        const accessToken = jwt.sign({ userId: session.user, sessionId: session._id }, JWT_SECRET, {
+            expiresIn: ACCESS_TOKEN_EXPIRES_IN
+        });
 
         const cookieExpiresIn = Number(COOKIE_EXPIRES_IN_DAYS) * 24 * 60 * 60 * 1000;
         res.cookie('refreshToken', newRefreshToken, {
@@ -338,9 +376,10 @@ export const refreshTokens = async (req, res) => {
             message: 'Tokens refreshed successfully!',
             accessToken
         });
-    }
-    catch (error) {
+    } catch (error) {
         console.error('Error refreshing tokens:', error);
-        return res.status(500).json({ success: false, message: 'An error occurred while refreshing the tokens, please try again!' });
+        return res
+            .status(500)
+            .json({ success: false, message: 'An error occurred while refreshing the tokens, please try again!' });
     }
-}
+};

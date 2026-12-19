@@ -3,6 +3,7 @@ import userModel from '../models/user.model.js';
 import postModel from '../models/post.model.js';
 import { getImageUrl, getVideoUrl, deleteFile } from '../services/imageKit.service.js';
 import paginationValues from '../utils/pagination.utils.js';
+import { getLikedPostIds } from '../utils/like.utils.js';
 
 export const createPost = async (req, res) => {
     const { title, caption, tags, location } = req.body;
@@ -19,7 +20,7 @@ export const createPost = async (req, res) => {
         return res.status(400).json({ success: false, message: 'Invalid file type, please try again!' });
     }
 
-    const normalizedTags = tags?.map((tag) => tag.trim().toLowerCase().replace(/[<>&]/g, ''));
+    const normalizedTags = [].concat(tags || []).map((tag) => tag.trim().toLowerCase().replace(/[<>&]/g, ''));
 
     const session = await mongoose.startSession();
 
@@ -27,26 +28,29 @@ export const createPost = async (req, res) => {
         session.startTransaction();
         const fileUrl = isImage ? await getImageUrl(file) : await getVideoUrl(file);
 
-        const post = await postModel.create({
-            title,
-            caption,
-            creator: req.user._id,
-            tags: normalizedTags,
-            fileUrl,
-            location
-        }, { session });
-            
+        const post = await postModel.create(
+            [
+                {
+                    title,
+                    caption,
+                    creator: req.user._id,
+                    tags: normalizedTags,
+                    fileUrl,
+                    location: location?.toLowerCase().replace(/[<>&]/g, '')
+                }
+            ],
+            { session }
+        );
+
         await userModel.findByIdAndUpdate(req.user._id, { $inc: { postsCount: 1 } }, { session });
         await session.commitTransaction();
 
         return res.status(201).json({ success: true, message: 'Post created successfully', post: post[0] });
-    }
-    catch (error) {
+    } catch (error) {
         await session.abortTransaction();
         console.error('Error creating post:', error);
         return res.status(500).json({ success: false, message: 'Error creating post, please try again!' });
-    }
-    finally {
+    } finally {
         await session.endSession();
     }
 };
@@ -56,7 +60,13 @@ export const getPosts = async (req, res) => {
 
     try {
         const [posts, totalPosts] = await Promise.all([
-            postModel.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+            postModel
+                .find()
+                .populate('creator', 'username profilePhoto')
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
             postModel.countDocuments()
         ]);
 
@@ -79,10 +89,13 @@ export const getPosts = async (req, res) => {
             });
         }
 
+        const likedPostIds = await getLikedPostIds(req.user._id, posts);
+        const postsWithLikes = posts.map((post) => ({ ...post, isLiked: likedPostIds.has(post._id.toString()) }));
+
         return res.status(200).json({
             success: true,
             message: 'Posts fetched successfully',
-            posts,
+            posts: postsWithLikes,
             pagination: {
                 currentPage: page,
                 totalPages,
@@ -114,7 +127,7 @@ export const getPost = async (req, res) => {
     }
 
     try {
-        const post = await postModel.findById(id);
+        const post = await postModel.findById(id).populate('creator', 'username profilePhoto');
 
         if (!post) {
             return res.status(404).json({
@@ -123,7 +136,13 @@ export const getPost = async (req, res) => {
             });
         }
 
-        return res.status(200).json({ success: true, message: 'Post fetched successfully', post });
+        const likedPostId = await getLikedPostIds(req.user._id, [post]);
+
+        return res.status(200).json({
+            success: true,
+            message: 'Post fetched successfully',
+            post: { ...post.toObject(), isLiked: likedPostId.has(post._id.toString()) }
+        });
     } catch (error) {
         console.error('Error fetching post:', error);
         return res.status(500).json({
@@ -134,7 +153,7 @@ export const getPost = async (req, res) => {
 };
 
 export const getSpecificUserPosts = async (req, res) => {
-    const id = req.params;
+    const { id } = req.params;
     const { page, limit, skip } = paginationValues(req.query);
 
     if (!id) {
@@ -219,13 +238,15 @@ export const editPost = async (req, res) => {
             });
         }
 
-        if (post.creator.toString() !== req.user.toString()) {
+        if (post.creator.toString() !== req.user._id.toString()) {
             return res
                 .status(403)
                 .json({ success: false, message: 'The post is not yours, you are not authorized to edit it!' });
         }
 
-        if (!title && !caption && !tags && !location && !file) {
+        const newLocation = location?.toLowerCase().replace(/[<>&]/g, '');
+
+        if (!title && !caption && !tags && !newLocation && !file) {
             return res.status(400).json({ success: false, message: 'Nothing updated by the user!' });
         }
 
@@ -252,7 +273,7 @@ export const editPost = async (req, res) => {
                 title,
                 caption,
                 tags,
-                location,
+                location: newLocation,
                 isEdited: true
             },
             { new: true }
@@ -304,11 +325,7 @@ export const deletePost = async (req, res) => {
         }
 
         await postModel.findByIdAndDelete(id).session(session);
-        await userModel.findByIdAndUpdate(
-            req.user._id,
-            { $inc: { postsCount: -1 } },
-            { session }
-        );
+        await userModel.findByIdAndUpdate(req.user._id, { $inc: { postsCount: -1 } }, { session });
 
         await session.commitTransaction();
 
