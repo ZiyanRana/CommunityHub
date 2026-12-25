@@ -22,6 +22,9 @@ app.use(cors({
 app.use(cookieParser());
 
 // Routes
+app.get('/', (req, res) => {
+    res.send('Welcome to CommunityHub');
+});
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/posts', postRouter);
 app.use('/api/v1/otp', otpRouter);
