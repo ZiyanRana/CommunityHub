@@ -1,14 +1,14 @@
 # CommunityHub
 
-A full-stack social media web application built with the MERN stack. CommunityHub supports account creation with OTP verification, private and public follow workflows, image posting via ImageKit, social interactions (likes, comments, search), and session-based authentication.
+A full-stack social media web application built with the MERN stack. CommunityHub provides email OTP verification, session-based authentication with refresh tokens, public/private follow workflows, media posting via ImageKit, and social engagement features in a clean monorepo architecture.
 
 ## Key Features
 
-- **Authentication & Security:** Registration, login, OTP email verification, password reset flow, and persistent session management backed by MongoDB.
-- **Follow System (Public & Private):** Follow/unfollow accounts, send and cancel pending follow requests, accept or reject incoming requests, and view follower/following lists via modals.
-- **Content & Media:** Create and view posts with image uploads handled through Multer and ImageKit, plus an Explore page, Post Detail views, and profile grids with load-more pagination.
-- **Engagement & Discovery:** Like/unlike posts, comment management, and user/content search across the platform.
-- **Account Management:** Profile customization, privacy settings, and protected/public route guards on the client.
+- **Authentication & Security:** Registration, login, 6-digit email OTP verification, password recovery, refresh-token rotation, multi-device session revocation (`logout-all`), and MongoDB-backed session management.
+- **Follow System (Public & Private):** Follow/unfollow accounts, send/cancel pending follow requests, accept or reject incoming requests, and browse follower/following lists via modals.
+- **Content & Media:** Drag-and-drop image/video uploads (up to 20MB) powered by Multer and ImageKit, paginated Home feeds, an editorial Explore discovery grid, Post Detail views, and profile grids.
+- **Engagement & Discovery:** Optimistic like toggling, inline comment creation/editing/deletion, and unified search across accounts, posts, tags, and locations.
+- **Account Management:** Profile customization, privacy toggles, account deactivation/deletion, and protected/public client route guards.
 
 ## Architecture Overview
 
@@ -16,74 +16,31 @@ CommunityHub is organized as a two-part monorepo:
 
 ```text
 CommunityHub/
-├── backend/    # Node.js + Express REST API + MongoDB (Mongoose)
+├── backend/    # Node.js + Express 5 REST API + MongoDB (Mongoose)
 └── frontend/   # React + Vite single-page application
 ```
 
-- The **frontend** communicates with the backend through a centralized service layer (`src/services/api.js`) and manages authentication state via React Context (`src/context/auth.context.jsx`).
-- The **backend** follows a layered MVC structure (`routes -> middlewares -> controllers -> models`), with third-party integrations isolated under `src/services/`.
+- The **backend** follows a layered architecture (`routes → middlewares → controllers → services → models`), with centralized input validation, rate limiting, and error handling.
+- The **frontend** communicates with the backend through a centralized service layer (`src/services/api.js`) that mirrors backend modules 1:1, managing auth state via React Context (`src/context/auth.context.jsx`).
 
 ## Tech Stack
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React, Vite, CSS, Prettier |
-| **Backend** | Node.js (ES Modules), Express, Mongoose |
-| **Database** | MongoDB |
+| **Frontend** | React, Vite, React Router, Feather Icons (`react-icons/fi`), Custom CSS, Prettier |
+| **Backend** | Node.js (v22+, ES Modules), Express 5, Mongoose |
+| **Database** | MongoDB (replica set required for transactions) |
 | **Media & Email** | Multer, ImageKit, Nodemailer |
-| **Tooling** | ESLint, Prettier, Git |
+| **Tooling & QA** | ESLint, Prettier, Git, Integration Tests |
 
-## Project Structure
+## Prerequisites
 
-```text
-CommunityHub/
-├── .gitignore
-├── README.md
-├── backend/
-│   ├── server.js
-│   └── src/
-│       ├── app.js
-│       ├── config/          # Environment loading and validation
-│       ├── controllers/     # Request handlers (auth, otp, account, follow, post, comment, like, search)
-│       ├── database/        # MongoDB connection setup
-│       ├── middlewares/     # Auth guard, Multer uploads, error middleware
-│       ├── models/          # Mongoose schemas (User, Session, OTP, Follow, Post, Comment, Like)
-│       ├── routes/          # Express route definitions
-│       ├── services/        # ImageKit & Nodemailer integrations
-│       └── utils/           # Pagination, OTP, and like helpers
-└── frontend/
-    ├── index.html
-    ├── vite.config.js
-    └── src/
-        ├── components/      # Reusable UI (PostCard, Comments, Navbar, FollowListModal, route guards)
-        ├── config/          # Client environment config
-        ├── context/         # Auth context provider
-        ├── pages/           # Home, Explore, CreatePost, PostDetail, Profile, Settings, Auth pages
-        ├── services/        # API wrappers mapped 1:1 to backend modules
-        └── utils/           # Date, error, and media helpers
-```
+- **Node.js** v22 or newer
+- **MongoDB** running as a replica set (MongoDB Atlas works out of the box)
+- **ImageKit** account (for media storage and delivery)
+- **SMTP credentials** (for Nodemailer OTP and recovery emails)
 
-## API Modules
-
-| Domain | Route File | Responsibilities |
-| :--- | :--- | :--- |
-| **Auth** | `auth.routes.js` | Registration, login, logout, session handling, password reset |
-| **OTP** | `otp.routes.js` | Generating and verifying one-time passcodes via email |
-| **Accounts** | `account.routes.js` | Profile details, updates, and account settings |
-| **Follows** | `follow.routes.js` | Follow/unfollow, pending request handling, follower/following lists |
-| **Posts** | `post.routes.js` | Creating, fetching, paginating, and deleting posts |
-| **Comments** | `comment.routes.js` | Creating, reading, and managing post comments |
-| **Likes** | `like.routes.js` | Toggling and tracking post likes |
-| **Search** | `search.routes.js` | Searching users and content |
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js (v18+)
-- MongoDB (local instance or Atlas URI)
-- ImageKit account (for media uploads)
-- SMTP credentials (for Nodemailer OTP emails)
+## Quick Start
 
 ### 1. Clone the repository
 
@@ -92,18 +49,19 @@ git clone <your-repository-url>
 cd CommunityHub
 ```
 
-### 2. Backend setup
+### 2. Start the Backend
 
 ```bash
 cd backend
 npm install
 cp .env.example .env.development
+# Fill in your MongoDB URI, secrets, ImageKit keys, and SMTP credentials
 npm run dev
 ```
 
-Populate `.env.development` with your MongoDB URI, JWT/session secret, ImageKit keys, and SMTP credentials.
+Verify the server is running and connected to MongoDB by visiting `GET /health`.
 
-### 3. Frontend setup
+### 3. Start the Frontend
 
 Open a second terminal:
 
@@ -111,19 +69,28 @@ Open a second terminal:
 cd frontend
 npm install
 cp .env.example .env.development
+# Set the API base URL to point to your running backend
 npm run dev
 ```
 
-Set the API base URL in `frontend/.env.development` to point to your running backend server.
-
-## Engineering Notes & Design Choices
-
-- **Separation of concerns:** Both apps keep configuration, service integrations, and utilities decoupled from route handlers and UI components, making individual modules easy to swap or test.
-- **Consistent API surface:** Frontend services in `frontend/src/services/` mirror backend controllers in `backend/src/controllers/` one-to-one, reducing friction when debugging or extending features.
-- **Environment hygiene:** Real `.env` files, `node_modules/`, build outputs, and uploads are excluded via layered `.gitignore` files. Only `.env.example` templates are committed.
-
 ## Documentation
 
-- [Backend Documentation](./backend/README.md) — API setup, scripts, and module notes
-- [Frontend Documentation](./frontend/README.md) — Client setup, build scripts, and architecture notes
+- [Backend Documentation](./backend/README.md) — API endpoints, scripts, architecture, and deployment notes
+- [Frontend Documentation](./frontend/README.md) — Client routes, features, project structure, and build scripts
 - [API Contract Notes](./frontend/BACKEND_CHANGES.md) — Tracked backend expectations during frontend development
+
+## Engineering Notes
+
+- **Layered separation:** Configuration, third-party integrations (ImageKit, Nodemailer), and validators are decoupled from route handlers and UI components.
+- **1:1 API mirroring:** Frontend wrappers in `frontend/src/services/` align directly with backend controllers in `backend/src/controllers/` to simplify debugging and feature extensions.
+- **Environment hygiene:** Real `.env` files, `node_modules/`, build outputs, and temporary uploads are excluded via layered `.gitignore` files. Only `.env.example` templates are committed.
+
+## Contributing
+
+1. Create a feature branch from `main`.
+2. Ensure linting and formatting pass (`npm run lint` in backend; Prettier in frontend).
+3. Run backend integration tests (`npm test`) before opening a pull request.
+
+## License
+
+This project is licensed under the MIT License. See the [LICENSE](./LICENSE) file for details.
