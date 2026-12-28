@@ -1,108 +1,22 @@
 import userModel from '../models/user.model.js';
-import otpModel from '../models/otp.model.js';
-import { generateOTP, sendOtpEmail } from '../utils/otp.utils.js';
-import crypto from 'crypto';
-import { OTP_EXPIRES_IN_MINUTES } from '../config/env.js';
+import { issueOtp, matchOtp, useOtp } from '../services/otp.service.js';
+import { AppError } from '../utils/errors.js';
+import { logger } from '../utils/logger.js';
 
 export const getOtp = async (req, res) => {
-    const { email } = req.body;
+    const user = await userModel.findOne({ email: req.valid.body.email, verified: false });
+    if (user) issueOtp(user, 'verify').catch((err) => logger.error({ err }, 'Verification email failed'));
 
-    if (!email) {
-        return res.status(400).json({ success: false, message: 'User email is required to send the otp!' });
-    }
-
-    try {
-        const user = await userModel.findOne({ email });
-
-        if (!user) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Cannot proceed, user with the provided email does not exist!' });
-        }
-
-        if (user.verified) {
-            return res.status(400).json({ success: false, message: 'User already verified, no need for otp!' });
-        }
-
-        await otpModel.deleteMany({ email, purpose: 'verify' });
-
-        const otp = generateOTP();
-        const otpHash = await crypto.createHash('sha256').update(otp).digest('hex');
-
-        await otpModel.create({
-            user: user._id,
-            email,
-            otp: otpHash,
-            purpose: 'verify',
-            expiresAt: new Date(Date.now() + Number(OTP_EXPIRES_IN_MINUTES) * 60 * 1000)
-        });
-
-        try {
-            await sendOtpEmail(email, otp);
-        }
-        catch (error) {
-            await otpModel.deleteMany({ email, purpose: 'verify' });
-            console.error('Error sending otp email:', error);
-            return res
-                .status(500)
-                .json({ success: false, message: 'An error occurred while sending the otp, please try again!' });
-        }
-
-        return res.status(200).json({
-            success: true,
-            message: 'OTP sent successfully!'
-        });
-    } catch (error) {
-        console.error('Error sending otp:', error);
-        return res
-            .status(500)
-            .json({ success: false, message: 'An error occurred while sending the otp, please try again!' });
-    }
-}
+    return res.status(200).json({ success: true, message: 'If verification is pending, a code has been sent' });
+};
 
 export const verifyOtp = async (req, res) => {
-    const { email, otp } = req.body;
+    const { email, otp } = req.valid.body;
+    const user = await userModel.findOne({ email, verified: false });
+    if (!user) throw new AppError(400, 'Invalid or expired OTP');
 
-    if (!email) {
-        return res.status(400).json({ success: false, message: 'User email is required to verify the account!' });
-    }
-    if (!otp) {
-        return res.status(400).json({ success: false, message: 'OTP is required to verify the user!' });
-    }
+    await useOtp(await matchOtp(user._id, 'verify', otp));
+    await userModel.updateOne({ _id: user._id }, { verified: true, $unset: { unverifiedExpiresAt: 1 } });
 
-    try {
-        const user = await userModel.findOne({ email });
-        if (!user) {
-            return res.status(400).json({
-                success: false,
-                message: 'No user with the provided email exists, check your email and try again!'
-            });
-        }
-
-        const otpHash = await crypto.createHash('sha256').update(otp).digest('hex');
-
-        const isOtpFound = await otpModel.findOne({
-            email,
-            otp: otpHash,
-            purpose: 'verify'
-        });
-
-        if (!isOtpFound) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Incorrect or expired OTP entered, please try again!' });
-        }
-
-        user.verified = true;
-        await user.save();
-
-        await otpModel.deleteMany({ email, purpose: 'verify' });
-
-        return res.status(200).json({ success: true, message: 'Account verified successfully!' });
-    } catch (error) {
-        console.error('Error verifying otp:', error);
-        return res
-            .status(500)
-            .json({ success: false, message: 'An error occurred while verifying the otp, please try again!' });
-    }
-}
+    return res.status(200).json({ success: true, message: 'Account verified successfully, you can now log in' });
+};

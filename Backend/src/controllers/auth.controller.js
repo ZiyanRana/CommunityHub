@@ -1,385 +1,137 @@
-import userModel from '../models/user.model.js';
-import otpModel from '../models/otp.model.js';
-import sessionModel from '../models/session.model.js';
-import { generateOTP, sendOtpEmail } from '../utils/otp.utils.js';
-import { getImageUrl } from '../services/imageKit.service.js';
 import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
-import {
-    JWT_SECRET,
-    REFRESH_TOKEN_EXPIRES_IN,
-    ACCESS_TOKEN_EXPIRES_IN,
-    COOKIE_EXPIRES_IN_DAYS,
-    NODE_ENV,
-    OTP_EXPIRES_IN_MINUTES
-} from '../config/env.js';
-import jwt from 'jsonwebtoken';
+import userModel from '../models/user.model.js';
+import { storage } from '../services/imageKit.service.js';
+import { sendEmail } from '../services/nodemailer.service.js';
+import { issueOtp, matchOtp, useOtp } from '../services/otp.service.js';
+import { createSession, rotateSession, revokeSessions } from '../services/session.service.js';
+import sessionModel from '../models/session.model.js';
+import { setRefreshCookie, clearRefreshCookie } from '../utils/cookies.js';
+import { AppError, isDuplicateKey } from '../utils/errors.js';
+import { logger } from '../utils/logger.js';
+
+const UNVERIFIED_TTL_MS = 24 * 60 * 60 * 1000;
+// Compared against when no user exists, so response time does not reveal accounts
+const DUMMY_HASH = bcrypt.hashSync('timing-equalizer', 10);
 
 export const register = async (req, res) => {
-    const { username, email, password, bio, isPrivate } = req.body;
-    const profilePhoto = req.file;
+    const { username, email, password, bio, isPrivate } = req.valid.body;
+    const response = { success: true, message: 'Check your email to continue' };
 
-    if (!username || !email || !password) {
-        return res.status(400).json({ success: false, message: 'Some required fields are missing!' });
+    if (await userModel.exists({ usernameLower: username.toLowerCase() })) {
+        throw new AppError(409, 'Username is already taken');
     }
 
-    let profilePhotoUrl = '';
+    const hash = await bcrypt.hash(password, 10);
+
+    if (await userModel.exists({ email })) {
+        await sendEmail(
+            email,
+            'CommunityHub sign-up attempt',
+            'Someone tried to sign up with this email, but you already have an account. You can log in or reset your password.'
+        );
+        return res.status(201).json(response);
+    }
+
+    const photo = req.file ? await storage.upload(req.file, 'CommunityHub/profiles') : null;
+    let user;
 
     try {
-        if (profilePhoto) {
-            if (!profilePhoto.mimetype.startsWith('image/')) {
-                return res.status(400).json({ success: false, message: 'Invalid profile photo, must be an image!' });
-            }
-            profilePhotoUrl = await getImageUrl(profilePhoto);
-        }
-
-        const existingUser = await userModel.findOne({ $or: [{ username }, { email }] });
-
-        if (existingUser) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Username or email already exists, login instead!' });
-        }
-
-        const hashedPassword = await bcrypt.hash(password, 10);
-        const newUser = await userModel.create({
+        user = await userModel.create({
             username,
             email,
-            password: hashedPassword,
-            profilePhoto: profilePhotoUrl,
-            bio: bio ? bio : '',
-            isPrivate: isPrivate ? true : false
+            password: hash,
+            bio,
+            isPrivate,
+            profilePhoto: photo?.url,
+            profilePhotoId: photo?.fileId,
+            unverifiedExpiresAt: new Date(Date.now() + UNVERIFIED_TTL_MS)
         });
-
-        const otp = generateOTP();
-
-        try {
-            await sendOtpEmail(email, otp);
-        } catch (error) {
-            await userModel.deleteOne({ _id: newUser._id });
-            console.error('Error sending OTP email:', error);
-            return res
-                .status(500)
-                .json({ success: false, message: 'An error occurred while sending the OTP email, please try again!' });
-        }
-
-        const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
-
-        await otpModel.create({
-            user: newUser._id,
-            email,
-            otp: otpHash,
-            purpose: 'verify',
-            expiresAt: new Date(Date.now() + Number(OTP_EXPIRES_IN_MINUTES) * 60 * 1000)
-        });
-
-        return res.status(201).json({
-            success: true,
-            message: 'User added and OTP is sent successfully, use it to verify your account!'
-        });
+        await issueOtp(user, 'verify');
     } catch (error) {
-        console.error('Error registering user:', error);
-        return res
-            .status(500)
-            .json({ success: false, message: 'An error occurred while registering the user, please try again!' });
+        await Promise.all([user?.deleteOne(), storage.remove(photo?.fileId)]);
+        if (isDuplicateKey(error)) throw new AppError(409, 'Username or email is already taken');
+        throw error;
     }
+
+    return res.status(201).json(response);
 };
 
 export const login = async (req, res) => {
-    const { username, email, password } = req.body;
+    const { username, email, password } = req.valid.body;
+    const user = await userModel.findOne(email ? { email } : { username });
 
-    if ((!username && !email) || !password) {
-        return res.status(400).json({ success: false, message: 'Some required fields are missing!' });
-    }
+    const matches = await bcrypt.compare(password, user?.password ?? DUMMY_HASH);
+    if (!user || !matches) throw new AppError(401, 'Invalid credentials');
+    if (!user.verified) throw new AppError(403, 'Please verify your email before logging in');
 
-    try {
-        const user = await userModel.findOne({ $or: [{ username }, { email }] });
+    const reactivated = !user.active;
+    if (reactivated) await userModel.updateOne({ _id: user._id }, { active: true });
 
-        if (!user) {
-            return res.status(400).json({ success: false, message: 'User not found!' });
-        }
+    const { accessToken, refreshToken } = await createSession(user._id, req);
+    setRefreshCookie(res, refreshToken);
 
-        const isPasswordValid = await bcrypt.compare(password, user.password);
-
-        if (!isPasswordValid) {
-            return res.status(400).json({ success: false, message: 'Password is incorrect!' });
-        }
-
-        if (!user.verified) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Account not verified, please verify your account first!' });
-        }
-        if (!user.active) {
-            user.active = true;
-            await user.save();
-        }
-
-        const refreshToken = jwt.sign({ userId: user._id }, JWT_SECRET, { expiresIn: REFRESH_TOKEN_EXPIRES_IN });
-        const refreshTokenHash = await crypto.createHash('sha256').update(refreshToken).digest('hex');
-
-        const session = await sessionModel.create({
-            user: user._id,
-            refreshToken: refreshTokenHash,
-            ip: req.ip,
-            userAgent: req.headers['user-agent'] || 'Unknown'
-        });
-
-        const accessToken = jwt.sign({ userId: user._id, sessionId: session._id }, JWT_SECRET, {
-            expiresIn: ACCESS_TOKEN_EXPIRES_IN
-        });
-
-        const cookieMaxAge = Number(COOKIE_EXPIRES_IN_DAYS) * 24 * 60 * 60 * 1000;
-
-        res.cookie('refreshToken', refreshToken, {
-            httpOnly: true,
-            secure: NODE_ENV === 'production',
-            sameSite: NODE_ENV === 'production' ? 'none' : 'lax',
-            maxAge: cookieMaxAge,
-            path: '/'
-        });
-
-        return res.status(200).json({
-            success: true,
-            message: 'User logged in successfully!',
-            user: {
-                id: user._id,
-                username: user.username,
-                email: user.email,
-                profilePhoto: user.profilePhoto,
-                bio: user.bio,
-                isPrivate: user.isPrivate
-            },
-            token: accessToken
-        });
-    } catch (error) {
-        console.error('Error logging in user:', error);
-        return res
-            .status(500)
-            .json({ success: false, message: 'An error occurred while logging the user in, please try again!' });
-    }
-};
-
-export const logout = async (req, res) => {
-    const refreshToken = req.cookies?.refreshToken;
-
-    if (!refreshToken) {
-        return res.status(401).json({ success: false, message: 'No refresh token provided!' });
-    }
-
-    try {
-        const refreshTokenHash = await crypto.createHash('sha256').update(refreshToken).digest('hex');
-
-        const session = await sessionModel.findOne({ refreshToken: refreshTokenHash, revoked: false });
-
-        if (!session) {
-            return res.status(400).json({ success: false, message: 'User is not currently signed in their account!' });
-        }
-
-        session.revoked = true;
-        await session.save();
-
-        res.clearCookie('refreshToken', {
-            httpOnly: true,
-            secure: NODE_ENV === 'production',
-            sameSite: NODE_ENV === 'production' ? 'none' : 'lax',
-            path: '/'
-        });
-
-        return res.status(200).json({ success: true, message: 'User logged out successfully!' });
-    } catch (error) {
-        console.error('Error logging out user:', error);
-        return res.status(400).json({ success: false, message: 'Invalid token provided!' });
-    }
-};
-
-export const logoutAll = async (req, res) => {
-    const user = req.user;
-
-    try {
-        const sessions = await sessionModel.find({ user: user._id, revoked: false });
-
-        if (sessions.length === 0) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'No user with the provided token is currently signed in!' });
-        }
-
-        await sessionModel.updateMany({ user: user._id, revoked: false }, { revoked: true });
-
-        res.clearCookie('refreshToken', {
-            httpOnly: true,
-            secure: NODE_ENV === 'production',
-            sameSite: NODE_ENV === 'production' ? 'none' : 'lax',
-            path: '/'
-        });
-
-        return res.status(200).json({ success: true, message: 'All user instances logged out successfully!' });
-    } catch (error) {
-        console.error('Error verifying token:', error);
-        return res.status(400).json({ success: false, message: 'Invalid token provided!' });
-    }
-};
-
-export const forgotPassword = async (req, res) => {
-    const { email } = req.body;
-
-    if (!email) {
-        return res.status(400).json({ success: false, message: 'User email is required to reset the password!' });
-    }
-
-    try {
-        const user = await userModel.findOne({ email });
-
-        if (!user) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Cannot proceed, user with the provided email does not exist!' });
-        }
-
-        await otpModel.deleteMany({ email, purpose: 'reset' });
-
-        const otp = generateOTP();
-
-        try {
-            await sendOtpEmail(email, otp);
-        } catch (error) {
-            console.error('Error sending email:', error);
-            return res
-                .status(500)
-                .json({ success: false, message: 'An error occurred while sending the OTP email, please try again!' });
-        }
-
-        const otpHash = await crypto.createHash('sha256').update(otp).digest('hex');
-
-        await otpModel.create({
-            user: user._id,
-            email,
-            otp: otpHash,
-            purpose: 'reset',
-            expiresAt: new Date(Date.now() + Number(OTP_EXPIRES_IN_MINUTES) * 60 * 1000)
-        });
-
-        return res.status(200).json({ success: true, message: 'OTP to reset password has been sent successfully!' });
-    } catch (error) {
-        console.error('Error in forgot password:', error);
-        return res.status(500).json({ success: false, message: 'An error occurred, please try again!' });
-    }
-};
-
-export const resetPassword = async (req, res) => {
-    const { email, otp, newPassword } = req.body;
-
-    if (!email || !otp || !newPassword) {
-        return res
-            .status(400)
-            .json({ success: false, message: 'User email, OTP and new password are required to reset the password!' });
-    }
-
-    try {
-        const user = await userModel.findOne({ email });
-
-        if (!user) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'Cannot proceed, user with the provided email does not exist!' });
-        }
-
-        const otpHash = await crypto.createHash('sha256').update(otp).digest('hex');
-
-        const isOtpFound = await otpModel.findOne({
-            email,
-            otp: otpHash,
-            purpose: 'reset'
-        });
-
-        if (!isOtpFound) {
-            return res.status(400).json({ success: false, message: 'Cannot proceed, invalid OTP provided!' });
-        }
-
-        await otpModel.deleteMany({ email, purpose: 'reset' });
-
-        const newPasswordHash = await bcrypt.hash(newPassword, 10);
-        if (newPasswordHash === user.password) {
-            return res
-                .status(400)
-                .json({ success: false, message: 'New password cannot be the same as the old password!' });
-        }
-
-        user.password = newPasswordHash;
-        await user.save();
-
-        await sessionModel.updateMany(
-            {
-                user: user._id,
-                revoked: false
-            },
-            {
-                revoked: true
-            }
-        );
-
-        res.clearCookie('refreshToken', {
-            httpOnly: true,
-            secure: NODE_ENV === 'production',
-            sameSite: NODE_ENV === 'production' ? 'none' : 'lax',
-            path: '/'
-        });
-
-        return res
-            .status(200)
-            .json({ success: true, message: 'Password reset successfully, login with the new password!' });
-    } catch (error) {
-        console.error('Error in reset password:', error);
-        return res.status(500).json({ success: false, message: 'An error occurred, please try again!' });
-    }
+    return res.status(200).json({
+        success: true,
+        message: reactivated ? 'Welcome back! Your account is active again' : 'Logged in successfully',
+        user: {
+            id: user._id,
+            username: user.username,
+            email: user.email,
+            profilePhoto: user.profilePhoto,
+            bio: user.bio,
+            isPrivate: user.isPrivate
+        },
+        accessToken,
+        token: accessToken
+    });
 };
 
 export const refreshTokens = async (req, res) => {
-    const refreshToken = req.cookies?.refreshToken;
+    const token = req.cookies.refreshToken;
+    if (!token) throw new AppError(401, 'Unauthorized, please login again');
 
-    if (!refreshToken) {
-        return res.status(401).json({ success: false, message: 'No refresh token provided!' });
+    const { accessToken, refreshToken } = await rotateSession(token);
+    setRefreshCookie(res, refreshToken);
+
+    return res.status(200).json({ success: true, message: 'Tokens refreshed successfully', accessToken });
+};
+
+export const logout = async (req, res) => {
+    await sessionModel.updateOne({ _id: req.sessionId }, { revoked: true });
+    clearRefreshCookie(res);
+    return res.status(200).json({ success: true, message: 'Logged out successfully' });
+};
+
+export const logoutAll = async (req, res) => {
+    await revokeSessions(req.user._id);
+    clearRefreshCookie(res);
+    return res.status(200).json({ success: true, message: 'Logged out from all devices' });
+};
+
+export const forgotPassword = async (req, res) => {
+    const user = await userModel.findOne({ email: req.valid.body.email });
+
+    // Sent in the background so the response is identical whether or not the account exists
+    if (user) issueOtp(user, 'reset').catch((err) => logger.error({ err }, 'Reset email failed'));
+
+    return res.status(200).json({ success: true, message: 'If that account exists, a code has been sent' });
+};
+
+export const resetPassword = async (req, res) => {
+    const { email, otp, newPassword } = req.valid.body;
+    const user = await userModel.findOne({ email });
+    if (!user) throw new AppError(400, 'Invalid or expired OTP');
+
+    const record = await matchOtp(user._id, 'reset', otp);
+
+    if (await bcrypt.compare(newPassword, user.password)) {
+        throw new AppError(400, 'New password cannot be the same as the old one');
     }
 
-    try {
-        const refreshTokenHash = await crypto.createHash('sha256').update(refreshToken).digest('hex');
-        const session = await sessionModel.findOne({ refreshToken: refreshTokenHash, revoked: false });
+    await useOtp(record);
+    await userModel.updateOne({ _id: user._id }, { password: await bcrypt.hash(newPassword, 10) });
+    await revokeSessions(user._id);
+    clearRefreshCookie(res);
 
-        if (!session) {
-            return res
-                .status(401)
-                .json({ success: false, message: 'Cannot proceed, user is not currently logged in!' });
-        }
-
-        const newRefreshToken = jwt.sign({ userId: session.user }, JWT_SECRET, { expiresIn: REFRESH_TOKEN_EXPIRES_IN });
-        const newRefreshTokenHash = await crypto.createHash('sha256').update(newRefreshToken).digest('hex');
-
-        session.refreshToken = newRefreshTokenHash;
-        await session.save();
-
-        const accessToken = jwt.sign({ userId: session.user, sessionId: session._id }, JWT_SECRET, {
-            expiresIn: ACCESS_TOKEN_EXPIRES_IN
-        });
-
-        const cookieExpiresIn = Number(COOKIE_EXPIRES_IN_DAYS) * 24 * 60 * 60 * 1000;
-        res.cookie('refreshToken', newRefreshToken, {
-            httpOnly: true,
-            secure: NODE_ENV === 'production',
-            sameSite: NODE_ENV === 'production' ? 'none' : 'lax',
-            path: '/',
-            expires: new Date(Date.now() + cookieExpiresIn)
-        });
-
-        return res.status(200).json({
-            success: true,
-            message: 'Tokens refreshed successfully!',
-            accessToken
-        });
-    } catch (error) {
-        console.error('Error refreshing tokens:', error);
-        return res
-            .status(500)
-            .json({ success: false, message: 'An error occurred while refreshing the tokens, please try again!' });
-    }
+    return res.status(200).json({ success: true, message: 'Password reset successfully, please log in' });
 };
