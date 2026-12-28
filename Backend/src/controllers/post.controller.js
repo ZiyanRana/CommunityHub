@@ -1,349 +1,107 @@
 import mongoose from 'mongoose';
-import userModel from '../models/user.model.js';
 import postModel from '../models/post.model.js';
-import { getImageUrl, getVideoUrl, deleteFile } from '../services/imageKit.service.js';
-import paginationValues from '../utils/pagination.utils.js';
-import { getLikedPostIds } from '../utils/like.utils.js';
+import userModel from '../models/user.model.js';
+import likeModel from '../models/like.model.js';
+import commentModel from '../models/comment.model.js';
+import { storage } from '../services/imageKit.service.js';
+import { assertCanView, findVisiblePost, hiddenCreatorIds } from '../services/access.service.js';
+import { listPosts, presentPost } from '../services/post.service.js';
+import { AppError } from '../utils/errors.js';
+
+const folderFor = (file) => `CommunityHub/${file.isImage ? 'images' : 'videos'}`;
+
+const findOwnPost = async (req) => {
+    const post = await postModel.findById(req.valid.params.id);
+    if (!post) throw new AppError(404, 'Post not found');
+    if (!post.creator.equals(req.user._id)) throw new AppError(403, 'You can only change your own posts');
+    return post;
+};
 
 export const createPost = async (req, res) => {
-    const { title, caption, tags, location } = req.body;
-    const file = req.file;
+    if (!req.file) throw new AppError(400, 'A post needs an image or video');
 
-    if (!file) {
-        return res.status(400).json({ success: false, message: 'Post file is required!' });
-    }
-
-    const isImage = file.mimetype.startsWith('image/');
-    const isVideo = file.mimetype.startsWith('video/');
-
-    if (!isImage && !isVideo) {
-        return res.status(400).json({ success: false, message: 'Invalid file type, please try again!' });
-    }
-
-    const normalizedTags = [].concat(tags || []).map((tag) => tag.trim().toLowerCase().replace(/[<>&]/g, ''));
-
-    const session = await mongoose.startSession();
+    const media = await storage.upload(req.file, folderFor(req.file));
+    let post;
 
     try {
-        session.startTransaction();
-        const fileUrl = isImage ? await getImageUrl(file) : await getVideoUrl(file);
-
-        const post = await postModel.create(
-            [
-                {
-                    title,
-                    caption,
-                    creator: req.user._id,
-                    tags: normalizedTags,
-                    fileUrl,
-                    location: location?.toLowerCase().replace(/[<>&]/g, '')
-                }
-            ],
-            { session }
-        );
-
-        await userModel.findByIdAndUpdate(req.user._id, { $inc: { postsCount: 1 } }, { session });
-        await session.commitTransaction();
-
-        return res.status(201).json({ success: true, message: 'Post created successfully', post: post[0] });
+        await mongoose.connection.transaction(async (session) => {
+            [post] = await postModel.create(
+                [{ ...req.valid.body, creator: req.user._id, fileUrl: media.url, fileId: media.fileId }],
+                { session }
+            );
+            await userModel.updateOne({ _id: req.user._id }, { $inc: { postsCount: 1 } }, { session });
+        });
     } catch (error) {
-        await session.abortTransaction();
-        console.error('Error creating post:', error);
-        return res.status(500).json({ success: false, message: 'Error creating post, please try again!' });
-    } finally {
-        await session.endSession();
+        await storage.remove(media.fileId);
+        throw error;
     }
+
+    return res
+        .status(201)
+        .json({ success: true, message: 'Post created successfully', post: await presentPost(req.user._id, post) });
 };
 
 export const getPosts = async (req, res) => {
-    const { page, limit, skip } = paginationValues(req.query);
+    const filter = { creator: { $nin: await hiddenCreatorIds(req.user._id) } };
+    const result = await listPosts(req.user._id, filter, req.valid.query);
 
-    try {
-        const [posts, totalPosts] = await Promise.all([
-            postModel
-                .find()
-                .populate('creator', 'username profilePhoto')
-                .sort({ createdAt: -1 })
-                .skip(skip)
-                .limit(limit)
-                .lean(),
-            postModel.countDocuments()
-        ]);
-
-        if (totalPosts === 0) {
-            return res.status(200).json({
-                success: true,
-                message: 'There are no posts yet!',
-                posts: []
-            });
-        }
-
-        const totalPages = Math.ceil(totalPosts / limit);
-
-        if (page > totalPages) {
-            return res.status(404).json({
-                success: false,
-                message: 'Page not found!',
-                currentPage: page,
-                totalPages
-            });
-        }
-
-        const likedPostIds = await getLikedPostIds(req.user._id, posts);
-        const postsWithLikes = posts.map((post) => ({ ...post, isLiked: likedPostIds.has(post._id.toString()) }));
-
-        return res.status(200).json({
-            success: true,
-            message: 'Posts fetched successfully',
-            posts: postsWithLikes,
-            pagination: {
-                currentPage: page,
-                totalPages,
-                totalPosts,
-                hasNextPage: page < totalPages,
-                hasPrevPage: page > 1
-            }
-        });
-    } catch (error) {
-        console.error('Error fetching posts:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Error fetching posts, please try again!'
-        });
-    }
+    return res.status(200).json({ success: true, message: 'Posts fetched successfully', ...result });
 };
 
 export const getPost = async (req, res) => {
-    const { id } = req.params;
+    const post = await findVisiblePost(req.user._id, req.valid.params.id);
 
-    if (!id) {
-        return res.status(400).json({
-            success: false,
-            message: 'Could not find post id, please try again!'
-        });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'Invalid post id, please try again!' });
-    }
-
-    try {
-        const post = await postModel.findById(id).populate('creator', 'username profilePhoto');
-
-        if (!post) {
-            return res.status(404).json({
-                success: false,
-                message: 'Post with the provided id not found!'
-            });
-        }
-
-        const likedPostId = await getLikedPostIds(req.user._id, [post]);
-
-        return res.status(200).json({
-            success: true,
-            message: 'Post fetched successfully',
-            post: { ...post.toObject(), isLiked: likedPostId.has(post._id.toString()) }
-        });
-    } catch (error) {
-        console.error('Error fetching post:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Error fetching post, please try again!'
-        });
-    }
+    return res
+        .status(200)
+        .json({ success: true, message: 'Post fetched successfully', post: await presentPost(req.user._id, post) });
 };
 
 export const getSpecificUserPosts = async (req, res) => {
-    const { id } = req.params;
-    const { page, limit, skip } = paginationValues(req.query);
+    const owner = await assertCanView(req.user._id, req.valid.params.id);
+    const result = await listPosts(req.user._id, { creator: owner._id }, req.valid.query);
 
-    if (!id) {
-        return res.status(400).json({
-            success: false,
-            message: 'Could not find user id, please try again!'
-        });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'Invalid user id, please try again!' });
-    }
-
-    try {
-        const [posts, totalPosts] = await Promise.all([
-            postModel.find({ creator: id }).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
-            postModel.countDocuments({ creator: id })
-        ]);
-
-        if (totalPosts === 0) {
-            return res.status(200).json({
-                success: true,
-                message: 'There are no posts of this user yet!',
-                posts: []
-            });
-        }
-
-        const totalPages = Math.ceil(totalPosts / limit);
-
-        if (page > totalPages) {
-            return res.status(404).json({
-                success: false,
-                message: 'Page not found!',
-                currentPage: page,
-                totalPages
-            });
-        }
-
-        return res.status(200).json({
-            success: true,
-            message: 'Posts fetched successfully',
-            posts,
-            pagination: {
-                currentPage: page,
-                totalPages,
-                totalPosts,
-                hasNextPage: page < totalPages,
-                hasPrevPage: page > 1
-            }
-        });
-    } catch (error) {
-        console.error('Error fetching posts:', error);
-        return res.status(500).json({
-            success: false,
-            message: "Error fetching user's posts, please try again!"
-        });
-    }
+    return res.status(200).json({ success: true, message: 'Posts fetched successfully', ...result });
 };
 
 export const editPost = async (req, res) => {
-    const { id } = req.params;
+    const post = await findOwnPost(req);
+    const changes = Object.fromEntries(Object.entries(req.valid.body).filter(([, value]) => value !== undefined));
 
-    if (!id) {
-        return res.status(400).json({
-            success: false,
-            message: 'Could not find post id, please try again!'
-        });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'Invalid post id, please try again!' });
-    }
+    if (!Object.keys(changes).length && !req.file) throw new AppError(400, 'Nothing to update');
 
-    const { title, caption, tags, location } = req.body;
-    const file = req.file;
+    const oldFileId = post.fileId;
+    let media;
+    if (req.file) {
+        media = await storage.upload(req.file, folderFor(req.file));
+        Object.assign(changes, { fileUrl: media.url, fileId: media.fileId });
+    }
 
     try {
-        const post = await postModel.findById(id);
-
-        if (!post) {
-            return res.status(404).json({
-                success: false,
-                message: 'Post with the provided id not found!'
-            });
-        }
-
-        if (post.creator.toString() !== req.user._id.toString()) {
-            return res
-                .status(403)
-                .json({ success: false, message: 'The post is not yours, you are not authorized to edit it!' });
-        }
-
-        const newLocation = location?.toLowerCase().replace(/[<>&]/g, '');
-
-        if (!title && !caption && !tags && !newLocation && !file) {
-            return res.status(400).json({ success: false, message: 'Nothing updated by the user!' });
-        }
-
-        if (file && file !== post.fileUrl) {
-            let fileUrl = '';
-
-            if (file.mimetype.startsWith('image/')) {
-                fileUrl = await getImageUrl(file);
-            } else if (file.mimetype.startsWith('video/')) {
-                fileUrl = await getVideoUrl(file);
-            } else {
-                return res.status(400).json({
-                    success: false,
-                    message: 'Invalid file type, please try again!'
-                });
-            }
-            post.fileUrl = fileUrl;
-            await post.save();
-        }
-
-        const updatedPost = await postModel.findByIdAndUpdate(
-            id,
-            {
-                title,
-                caption,
-                tags,
-                location: newLocation,
-                isEdited: true
-            },
-            { new: true }
-        );
-
-        return res.status(200).json({
-            success: true,
-            message: 'Post updated successfully',
-            post: updatedPost
-        });
+        post.set({ ...changes, isEdited: true });
+        await post.save();
     } catch (error) {
-        console.error('Error updating post:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Unexpected error occured while updating post, please try again!'
-        });
+        await storage.remove(media?.fileId);
+        throw error;
     }
+    if (media) await storage.remove(oldFileId);
+
+    return res
+        .status(200)
+        .json({ success: true, message: 'Post updated successfully', post: await presentPost(req.user._id, post) });
 };
 
 export const deletePost = async (req, res) => {
-    const { id } = req.params;
+    const post = await findOwnPost(req);
 
-    if (!id) {
-        return res.status(400).json({
-            success: false,
-            message: 'Could not find post id, please try again!'
-        });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'Invalid post id, please try again!' });
-    }
+    await mongoose.connection.transaction(async (session) => {
+        const { deletedCount } = await postModel.deleteOne({ _id: post._id }, { session });
+        if (!deletedCount) throw new AppError(404, 'Post not found');
 
-    const session = await mongoose.startSession();
+        await likeModel.deleteMany({ post: post._id }, { session });
+        await commentModel.deleteMany({ post: post._id }, { session });
+        await userModel.updateOne({ _id: post.creator }, { $inc: { postsCount: -1 } }, { session });
+    });
+    await storage.remove(post.fileId);
 
-    try {
-        session.startTransaction();
-
-        const post = await postModel.findById(id).session(session);
-        if (!post) {
-            await session.abortTransaction();
-            return res.status(404).json({ success: false, message: 'Post not found!' });
-        }
-
-        if (post.creator.toString() !== req.user._id.toString()) {
-            await session.abortTransaction();
-            return res
-                .status(403)
-                .json({ success: false, message: 'The post is not yours, you are not authorized to delete it!' });
-        }
-
-        await postModel.findByIdAndDelete(id).session(session);
-        await userModel.findByIdAndUpdate(req.user._id, { $inc: { postsCount: -1 } }, { session });
-
-        await session.commitTransaction();
-
-        try {
-            await deleteFile(post.fileUrl);
-        } catch (fileError) {
-            console.error('Post deleted from DB but failed to delete file:', post.fileUrl, fileError);
-        }
-
-        return res.status(200).json({ success: true, message: 'Post deleted successfully' });
-    } catch (error) {
-        await session.abortTransaction();
-        console.error('Error deleting post:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Error deleting post, please try again!'
-        });
-    } finally {
-        await session.endSession();
-    }
+    return res.status(200).json({ success: true, message: 'Post deleted successfully' });
 };
