@@ -1,163 +1,90 @@
 import mongoose from 'mongoose';
-import postModel from "../models/post.model.js";
-import commentModel from "../models/comment.model.js";
-import paginationValues from '../utils/pagination.utils.js';
+import commentModel from '../models/comment.model.js';
+import postModel from '../models/post.model.js';
+import { findVisiblePost, inactiveUserIds } from '../services/access.service.js';
+import { skipFor, buildPagination } from '../utils/pagination.utils.js';
+import { AppError } from '../utils/errors.js';
+
+// The comment must belong to the post in the URL and to the current user
+const findOwnComment = async (req) => {
+    const { id, commentId } = req.valid.params;
+    await findVisiblePost(req.user._id, id);
+
+    const comment = await commentModel.findOne({ _id: commentId, post: id });
+    if (!comment) throw new AppError(404, 'Comment not found');
+    if (!comment.user.equals(req.user._id)) throw new AppError(403, 'You can only change your own comments');
+    return comment;
+};
 
 export const commentOnPost = async (req, res) => {
-    const { id } = req.params;
-    const { comment } = req.body;
+    const post = await findVisiblePost(req.user._id, req.valid.params.id);
+    let comment;
 
-    if (!id) {
-        return res.status(400).json({ success: false, message: 'Could not find post id, please try again!' });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'Invalid post id, please try again!' });
-    }
-    if (!comment) {
-        return res.status(400).json({ success: false, message: 'User comment not found!' });
-    }
+    await mongoose.connection.transaction(async (session) => {
+        [comment] = await commentModel.create(
+            [{ user: req.user._id, post: post._id, comment: req.valid.body.comment }],
+            { session }
+        );
+        await postModel.updateOne({ _id: post._id }, { $inc: { commentCount: 1 } }, { session, timestamps: false });
+    });
 
-    try {
-        const commentedPost = await postModel.findByIdAndUpdate(id, { $inc: { commentCount: 1 } }, { new: true });
-
-        if (!commentedPost) {
-            return res.status(404).json({ success: false, message: 'Post not found!' });
-        }
-
-        const newComment = await commentModel.create({
-            post: id,
-            user: req.user._id,
+    return res
+        .status(201)
+        .json({
+            success: true,
+            message: 'Comment added successfully',
+            post: await postModel.findById(post._id).select('commentCount likeCount'),
             comment
         });
-
-        return res.status(200).json({ success: true, message: 'Comment added on post successfully', post: commentedPost, comment: newComment });
-    }
-    catch (error) {
-        console.error('Error commenting on the post:', error);
-        return res.status(500).json({ success: false, message: 'Error commenting on post, please try again!' });
-    }
-}
-
-export const editComment = async (req, res) => {
-    const { commentId } = req.params;
-    const { comment } = req.body;
-
-    if (!commentId) {
-        return res.status(400).json({ success: false, message: 'Could not find comment id, please try again!' });
-    }
-    if (!mongoose.Types.ObjectId.isValid(commentId)) {
-        return res.status(400).json({ success: false, message: 'Invalid comment id, please try again!' });
-    }
-
-    try {
-        const commentFound = await commentModel.findById(commentId);
-
-        if (!commentFound) {
-            return res.status(404).json({ success: false, message: 'Comment not found!' });
-        }
-        if (commentFound.user.toString() !== req.user._id.toString()) {
-            return res.status(403).json({ success: false, message: 'You are not authorized to edit this comment!' });
-        }
-        if (!comment) {
-            return res.status(400).json({ success: false, message: 'Enter a new comment to edit the previous!' });
-        }
-
-        const newComment = await commentModel.findByIdAndUpdate( commentId, { comment, edited: true }, { new: true });
-
-        return res.status(200).json({ success: true, message: 'Comment edited successfully', comment: newComment });
-    }
-    catch (error) {
-        console.error('Error editing the comment:', error);
-        return res.status(500).json({ success: false, message: 'Error editing comment, please try again!' });
-    }
-}
-
-export const deleteComment = async(req, res) => {
-    const { id: postId, commentId } = req.params;
-
-    if (!commentId) {
-        return res.status(400).json({ success: false, message: 'Could not find comment id, please try again!' });
-    }
-    if (!mongoose.Types.ObjectId.isValid(commentId)) {
-        return res.status(400).json({ success: false, message: 'Invalid comment id, please try again!' });
-    }
-
-    try {
-        const comment = await commentModel.findById(commentId);
-        if (!comment) {
-            return res.status(404).json({ success: false, message: 'Comment not found!' });
-        }
-
-        if (comment.user.toString() !== req.user._id.toString()) {
-            return res.status(403).json({ success: false, message: 'You are not authorized to delete this comment!' });
-        }
-
-        await commentModel.findByIdAndDelete(commentId);
-
-        await postModel.findByIdAndUpdate( postId, { $inc: { commentCount: -1 } }, { new: true });
-
-        return res.status(200).json({ success: true, message: 'Comment deleted successfully' });
-    }
-    catch (error) {
-        console.error('Error deleting comment:', error);
-        return res.status(500).json({ success: false, message: 'Error deleting comment, please try again!' });
-    }
-}
+};
 
 export const getPostComments = async (req, res) => {
-    const { id } = req.params;
-    const { page, limit, skip } = paginationValues(req.query);
+    const post = await findVisiblePost(req.user._id, req.valid.params.id);
+    const page = req.valid.query;
+    const filter = { post: post._id, user: { $nin: await inactiveUserIds() } };
 
-    if (!id) {
-        return res.status(400).json({ success: false, message: 'Could not find post id, please try again!' });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return res.status(400).json({ success: false, message: 'Invalid post id, please try again!' });
-    }
+    const [comments, total] = await Promise.all([
+        commentModel
+            .find(filter)
+            .populate('user', 'username profilePhoto')
+            .sort({ createdAt: -1, _id: -1 })
+            .skip(skipFor(page))
+            .limit(page.limit)
+            .lean(),
+        commentModel.countDocuments(filter)
+    ]);
 
-    try {
-        const post = await postModel.findById(id);
-
-        if (!post) {
-            return res.status(404).json({ success: false, message: 'Post not found!' });
-        }
-
-        const [comments, totalComments] = await Promise.all([commentModel.find({ post: id }).populate('user', 'username profilePhoto').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(), commentModel.countDocuments({ post: id })]);
-
-        if (totalComments === 0) {
-            return res.status(200).json({ 
-                success: true, 
-                message: 'There are no comments on this post yet!', 
-                comments: []
-            });
-        }
-
-        const totalPages = Math.ceil( totalComments / limit );
-
-        if (page > totalPages) {
-            return res.status(404).json({ 
-                success: false, 
-                message: 'Page not found!',
-                currentPage: page,
-                totalPages
-            });
-        }
-
-        return res.status(200).json({ 
-            success: true, 
-            message: 'Post comments fetched successfully', 
+    return res
+        .status(200)
+        .json({
+            success: true,
+            message: 'Comments fetched successfully',
             comments,
-            pagination: {
-                currentPage: page,
-                totalPages,
-                totalComments,
-                hasNextPage: page < totalPages,
-                hasPrevPage: page > 1
-            } 
+            pagination: buildPagination(page, total, 'totalComments')
         });
-    }
-    catch (error) {
-        console.error('Error fetching post comments:', error);
-        return res.status(500).json({ success: false, message: 'Error fetching post comments, please try again!' });
-    }
-}
+};
+
+export const editComment = async (req, res) => {
+    const comment = await findOwnComment(req);
+    comment.set({ comment: req.valid.body.comment, edited: true });
+    await comment.save();
+
+    return res.status(200).json({ success: true, message: 'Comment updated successfully', comment });
+};
+
+export const deleteComment = async (req, res) => {
+    const comment = await findOwnComment(req);
+
+    await mongoose.connection.transaction(async (session) => {
+        const { deletedCount } = await commentModel.deleteOne({ _id: comment._id }, { session });
+        if (deletedCount) {
+            await postModel.updateOne(
+                { _id: comment.post },
+                { $inc: { commentCount: -1 } },
+                { session, timestamps: false }
+            );
+        }
+    });
+
+    return res.status(200).json({ success: true, message: 'Comment deleted successfully' });
+};
