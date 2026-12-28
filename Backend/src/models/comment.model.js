@@ -1,28 +1,16 @@
-import mongoose from "mongoose";
+import mongoose from 'mongoose';
 
-const commentSchema = new mongoose.Schema({
-    user: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: [true, 'User reference is required!']
+const commentSchema = new mongoose.Schema(
+    {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+        post: { type: mongoose.Schema.Types.ObjectId, ref: 'Post', required: true },
+        comment: { type: String, required: true, trim: true, maxlength: 1000 },
+        edited: { type: Boolean, default: false }
     },
-    post: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'Post',
-        required: [true, 'Post reference is required!'],
-    },
-    comment: {
-        type: String,
-        required: [true, 'Comment is required!']
-    },
-    edited: {
-        type: Boolean,
-        default: false
-    }
-}, { timestamps: true });
+    { timestamps: true }
+);
 
-commentSchema.index({ createdAt: -1 });
+commentSchema.index({ post: 1, createdAt: -1 });
+commentSchema.index({ user: 1 });
 
-const commentModel = mongoose.model('Comment', commentSchema);
-
-export default commentModel;
+export default mongoose.model('Comment', commentSchema);

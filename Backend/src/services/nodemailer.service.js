@@ -1,34 +1,33 @@
 import nodemailer from 'nodemailer';
-import { GOOGLE_EMAIL, GOOGLE_APP_PASSWORD } from '../config/env.js';
+import { env } from '../config/env.js';
+import { logger } from '../utils/logger.js';
+import { AppError } from '../utils/errors.js';
 
-const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: {
-        user: GOOGLE_EMAIL,
-        pass: GOOGLE_APP_PASSWORD
-    }
-});
+const transporter = nodemailer.createTransport(
+    env.isTest
+        ? { jsonTransport: true }
+        : { service: 'gmail', auth: { user: env.GOOGLE_EMAIL, pass: env.GOOGLE_APP_PASSWORD } }
+);
 
-transporter.verify((error) => {
-    if (error) {
-        console.error('Error connecting to email server:', error);
-    } else {
-        console.log('Email server is ready to send messages!');
-    }
-});
+export const outbox = [];
 
-export const sendEmail = async (to, subject, text, html) => {
+export const verifyEmailServer = async () => {
+    if (env.isTest) return;
+
     try {
-        const info = await transporter.sendMail({
-            from: `CommunityHub <${GOOGLE_EMAIL}>`,
-            to,
-            subject,
-            text,
-            html
-        });
-
-        console.log('Email sent: %s', info.messageId);
+        await transporter.verify();
+        logger.info('Email server is ready to send messages!');
     } catch (error) {
-        console.error('Error sending email:', error);
+        logger.error({ err: error }, 'Email server failed to connect');
+    }
+};
+
+export const sendEmail = async (to, subject, text) => {
+    try {
+        await transporter.sendMail({ from: `"CommunityHub" <${env.GOOGLE_EMAIL}>`, to, subject, text });
+        if (env.isTest) outbox.push({ to, subject, text });
+    } catch (error) {
+        logger.error({ err: error }, 'Email delivery failed');
+        throw new AppError(502, 'Could not send email, please try again');
     }
 };

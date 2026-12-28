@@ -1,18 +1,14 @@
-import mongoose from "mongoose";
+import mongoose from 'mongoose';
 
-const likeSchema = new mongoose.Schema({
-    user: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        required: [true, 'User reference is required!']
+const likeSchema = new mongoose.Schema(
+    {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+        post: { type: mongoose.Schema.Types.ObjectId, ref: 'Post', required: true }
     },
-    post: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'Post',
-        required: [true, 'Post reference is required!']
-    }
-}, { timestamps: true });
+    { timestamps: true }
+);
 
-const likeModel = mongoose.model('Like', likeSchema);
+likeSchema.index({ user: 1, post: 1 }, { unique: true });
+likeSchema.index({ post: 1 });
 
-export default likeModel;
+export default mongoose.model('Like', likeSchema);

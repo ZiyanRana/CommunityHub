@@ -1,56 +1,34 @@
-import ImageKit from "@imagekit/nodejs";
-import { IMAGE_KIT_KEY } from "../config/env.js";
-import path from "path";
+import fs from 'node:fs';
+import ImageKit from '@imagekit/nodejs';
+import { env } from '../config/env.js';
+import { logger } from '../utils/logger.js';
+import { AppError } from '../utils/errors.js';
 
-const imageKit = new ImageKit({
-    privateKey: IMAGE_KIT_KEY
-});
+const client = new ImageKit({ privateKey: env.IMAGE_KIT_KEY });
 
-export const getImageUrl = async (file) => {
-    try {
-        const extension = path.extname(file.originalname);
-        const response = await imageKit.files.upload({
-            file: file.buffer.toString('base64'),
-            fileName: `post_file_${Date.now()}${extension}`,
-            folder: 'posts/images'
-        });
-        return response.url;
-    }
-    catch (error) {
-        console.error('Error uploading image:', error);
-        const err = new Error('Failed to upload image, please try again!');
-        err.status = 500;
-        throw err;
-    }
-}
+// Exposed as an object so tests can replace the network calls
+export const storage = {
+    async upload(file, folder) {
+        try {
+            const { url, fileId } = await client.files.upload({
+                file: fs.createReadStream(file.path),
+                fileName: `${Date.now()}.${file.extension}`,
+                folder
+            });
+            return { url, fileId };
+        } catch (error) {
+            logger.error({ err: error }, 'Upload failed');
+            throw new AppError(502, 'File upload failed, please try again');
+        }
+    },
 
-export const getVideoUrl = async (file) => {
-    try {
-        const extension = path.extname(file.originalname);
-        const response = await imageKit.files.upload({
-            file: file.buffer.toString('base64'),
-            fileName: `post_file_${Date.now()}${extension}`,
-            folder: 'posts/videos'
-        });
-        return response.url;
+    // Best effort: a failed cleanup must not fail the request
+    async remove(fileId) {
+        if (!fileId) return;
+        try {
+            await client.files.delete(fileId);
+        } catch (error) {
+            logger.error({ err: error, fileId }, 'File deletion failed');
+        }
     }
-    catch (error) {
-        console.error('Error uploading video:', error);
-        const err = new Error('Failed to upload video, please try again!');
-        err.status = 500;
-        throw err;
-    }
-}
-
-export const deleteFile = async (file) => {
-    try {
-        const fileId = path.basename(file, path.extname(file));
-        await imageKit.files.deleteFile(fileId);
-    }
-    catch (error) {
-        console.error('Error deleting file:', error);
-        const err = new Error('Failed to delete file, please try again!');
-        err.status = 500;
-        throw err;
-    }
-}
+};
